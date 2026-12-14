@@ -20,7 +20,7 @@ To change the live site, the change must be on the `gh-pages` branch.
 ## Handy to know
 
 - **Cancel a booking:** people see **Your bookings** at the bottom of the page on the phone they booked with, and can cancel there.
-- **Owner view:** add `#owner` to the end of the link (`…/Arena-bookings/#owner`). You'll see everyone's bookings for the chosen day and can cancel any of them. Anyone who knows this link can do the same, so keep it to yourself.
+- **Owner view:** add `#owner` to the end of the link (`…/Arena-bookings/#owner`). You'll see everyone's bookings for the chosen day and can cancel any of them. Scroll to the bottom for **Booking history**: every past booking, newest first, with cancelled ones crossed out (cancellations are kept from 14 December 2026 onwards). Anyone who knows this link can do the same, so keep it to yourself.
 - **Add to home screen:** in Safari tap Share → **Add to Home Screen**. In Chrome tap ⋮ → **Add to Home screen**. It then opens like an app.
 
 ## Files

@@ -83,6 +83,12 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-o
 .mine ul{list-style:none;margin:0;padding:0}
 .mine li{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 0;border-bottom:1px solid var(--line)}
 .mine .who{color:var(--mute);font-size:15px}
+.owner{margin:12px 0 0;background:#ffd23f;color:#141a33;border-radius:10px;padding:8px 12px;font-size:15px;font-weight:600}
+.hint{font-size:15px;color:var(--mute);margin:0 0 6px}
+.hist h3{font-size:16px;margin:18px 0 0;padding-bottom:4px;border-bottom:2px solid var(--line)}
+.x{text-decoration:line-through;color:var(--mute)}
+.tag{font-size:13px;font-weight:600;color:var(--red);background:#fde8ee;border-radius:999px;padding:4px 10px;white-space:nowrap}
+.more{width:100%;margin-top:16px}
 .btn2{border:2px solid var(--line);background:var(--bg);color:var(--ink);font:inherit;font-size:15px;border-radius:10px;padding:8px 12px;min-height:44px;cursor:pointer;white-space:nowrap}
 .status{font-size:14px;color:var(--mute);margin:0 0 18px}
 .status.preview{background:#fff6d6;color:#6b4e00;border-radius:10px;padding:10px 12px}
@@ -94,6 +100,7 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-o
 <header><div class="in">
   <h1>Book the arena</h1>
   <p class="sub">Name, day, time. That's it.</p>
+  <p class="owner" id="ownerNote" hidden>Owner view: you can see and cancel every booking, and see the history at the bottom.</p>
 </div></header>
 
 <main>
@@ -163,6 +170,13 @@ button:focus-visible,input:focus-visible{outline:3px solid var(--blue);outline-o
     <h2>Your bookings</h2>
     <ul id="mine"></ul>
   </section>
+
+  <section class="mine hist" id="histWrap" hidden>
+    <h2>Booking history</h2>
+    <p class="hint" id="histNote"></p>
+    <div id="hist"></div>
+    <button type="button" class="btn2 more" id="histMore" hidden>Show older</button>
+  </section>
 </main>
 
 <script src="firebase-config.js"></script>
@@ -199,7 +213,7 @@ try{uid=localStorage.getItem('arena-uid');if(!uid){uid=newId('u');localStorage.s
 let isAdmin=location.hash==='#owner';
 
 let store=null,ready=false,failed=false,saving=false,tried=false;
-let all=[],day=ymd(new Date()),dur=60;  // dur: minutes, or 0 = custom finish time
+let all=[],gone=[],day=ymd(new Date()),dur=60;  // all: live bookings, gone: cancelled ones; dur: minutes, or 0 = custom finish time
 try{$('r1').value=localStorage.getItem('arena-name')||''}catch(e){}
 
 /* sensible first start time: next quarter hour today */
@@ -209,8 +223,12 @@ function norm(v,date){
   if(!v)return null;const s=Number(v.start),e=Number(v.end);
   if(!isFinite(s)||!isFinite(e)||e<=s)return null;
   const r=(Array.isArray(v.riders)?v.riders:[]).map(x=>String(x).slice(0,40)).filter(Boolean).slice(0,2);
-  return{id:String(v.id||''),date:date||String(v.date||''),start:s,end:e,riders:r.length?r:['Rider'],by:typeof v.by==='string'?v.by:'',solo:v.solo===true};
+  return{id:String(v.id||''),date:date||String(v.date||''),start:s,end:e,riders:r.length?r:['Rider'],by:typeof v.by==='string'?v.by:'',solo:v.solo===true,
+    cancelled:v.cancelled===true,cancelledBy:v.cancelledBy==='owner'?'owner':'rider'};
 }
+const live=b=>b&&!b.cancelled;
+/* Cancelling keeps the booking, marked cancelled, so the owner can see it in the history. */
+const markCancelled=(x,by)=>Object.assign({},x,{cancelled:true,cancelledAt:new Date().toISOString(),cancelledBy:by});
 /* A private booking fills the arena, so nobody else can join. */
 const use=b=>b.solo?CAP:b.riders.length;
 const who=b=>b.riders.join(' & ')+(b.solo?' (private)':'');
@@ -235,17 +253,24 @@ function firebaseStore(cfg){
       const ref=col.doc(b.date);
       return db.runTransaction(async t=>{
         const snap=await t.get(ref);const list=listOf(snap);
-        const err=checkFn(list.map(x=>norm(x,b.date)).filter(Boolean));
+        const err=checkFn(list.map(x=>norm(x,b.date)).filter(live));
         if(err)throw{message:'Sorry, that was just taken. '+err};
         t.set(ref,{date:b.date,bookings:list.concat([{id:b.id,start:b.start,end:b.end,riders:b.riders,solo:b.solo,by:b.by,createdAt:b.createdAt}])});
       });
     },
-    cancel(date,id){
+    cancel(date,id,by){
       const ref=col.doc(date);
       return db.runTransaction(async t=>{
         const snap=await t.get(ref);if(!snap.exists)return;
-        t.set(ref,{date,bookings:listOf(snap).filter(x=>x.id!==id)});
+        t.set(ref,{date,bookings:listOf(snap).map(x=>x.id===id&&!x.cancelled?markCancelled(x,by):x)});
       });
+    },
+    /* Past days, newest first, for the owner's history. */
+    async history(before,limit){
+      const snap=await col.where('date','<',before).orderBy('date','desc').limit(limit).get();
+      const days=[];
+      snap.forEach(doc=>{const d=doc.data();days.push({date:doc.id,bookings:(Array.isArray(d.bookings)?d.bookings:[]).map(b=>norm(b,doc.id)).filter(Boolean)})});
+      return days;
     }
   };
 }
@@ -258,9 +283,13 @@ function previewStore(){
   const emit=()=>cb&&cb(read().map(b=>norm(b)).filter(Boolean));
   return{
     watch(from,onData){cb=onData;emit()},
-    async book(b,checkFn){const list=read();const err=checkFn(list.filter(x=>x.date===b.date).map(x=>norm(x)).filter(Boolean));
+    async book(b,checkFn){const list=read();const err=checkFn(list.filter(x=>x.date===b.date).map(x=>norm(x)).filter(live));
       if(err)throw{message:'Sorry, that was just taken. '+err};list.push(b);write(list);emit()},
-    async cancel(date,id){write(read().filter(x=>x.id!==id));emit()}
+    async cancel(date,id,by){write(read().map(x=>x.id===id&&!x.cancelled?markCancelled(x,by):x));emit()},
+    async history(before,limit){
+      const by={};read().map(b=>norm(b)).filter(b=>b&&b.date<before).forEach(b=>{(by[b.date]=by[b.date]||[]).push(b)});
+      return Object.keys(by).sort().reverse().slice(0,limit).map(date=>({date,bookings:by[date]}));
+    }
   };
 }
 
@@ -333,10 +362,40 @@ function render(){
   $('go').disabled=saving;$('go').textContent=saving?'Booking…':'Book it';
 
   const mine=all.filter(b=>b.by===uid).sort((a,b)=>a.date.localeCompare(b.date)||a.start-b.start);
-  const shown=isAdmin?list:mine;
-  $('mineWrap').hidden=!shown.length;
-  $('mineWrap').querySelector('h2').textContent=isAdmin?`All bookings ${dayName(day)} (owner)`:'Your bookings';
-  $('mine').innerHTML=shown.map(b=>`<li><div><b>${esc(isAdmin?'':cap1(dayName(b.date))+', ')}${esc(fmt(b.start))}–${esc(fmt(b.end))}</b><div class="who">${esc(who(b))}</div></div><button type="button" class="btn2" data-del="${esc(b.id)}" data-date="${esc(b.date)}">Cancel</button></li>`).join('');
+  const shown=isAdmin?list.concat(gone.filter(b=>b.date===day).sort((a,b)=>a.start-b.start)):mine;
+  $('mineWrap').hidden=!isAdmin&&!shown.length;
+  $('mineWrap').querySelector('h2').textContent=isAdmin?`All bookings ${dayName(day)}`:'Your bookings';
+  $('mine').innerHTML=isAdmin&&!shown.length?'<li class="who">No bookings on this day.</li>':shown.map(b=>b.cancelled
+    ?`<li><div><b class="x">${esc(fmt(b.start))}–${esc(fmt(b.end))}</b><div class="who">${esc(who(b))}</div></div><span class="tag">${b.cancelledBy==='owner'?'Cancelled by you':'Cancelled'}</span></li>`
+    :`<li><div><b>${esc(isAdmin?'':cap1(dayName(b.date))+', ')}${esc(fmt(b.start))}–${esc(fmt(b.end))}</b><div class="who">${esc(who(b))}</div></div><button type="button" class="btn2" data-del="${esc(b.id)}" data-date="${esc(b.date)}">Cancel</button></li>`).join('');
+  $('ownerNote').hidden=!isAdmin;
+  $('histWrap').hidden=!isAdmin;
+}
+
+/* ---------- Owner: booking history ---------- */
+const HIST_PAGE=14;   // days loaded each time
+let hist=[],histBefore=null,histDone=false,histBusy=false;
+function shortDay(k){return new Date(k+'T12:00:00').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:k.slice(0,4)===String(new Date().getFullYear())?undefined:'numeric'})}
+function renderHist(){
+  const days=hist.filter(d=>d.bookings.length);
+  const n=days.reduce((a,d)=>a+d.bookings.filter(live).length,0),c=days.reduce((a,d)=>a+d.bookings.filter(b=>b.cancelled).length,0);
+  $('histNote').textContent=histBusy&&!hist.length?'Loading history…':days.length
+    ?`${n} booking${n===1?'':'s'}${c?` and ${c} cancelled`:''} from ${shortDay(days[days.length-1].date)} to ${shortDay(days[0].date)}. Newest first.`
+    :'No past bookings yet.';
+  $('hist').innerHTML=days.map(d=>`<h3>${esc(shortDay(d.date))}</h3><ul>${d.bookings.slice().sort((a,b)=>a.start-b.start).map(b=>
+    `<li><div><b${b.cancelled?' class="x"':''}>${esc(fmt(b.start))}–${esc(fmt(b.end))}</b><div class="who">${esc(who(b))}</div></div>${b.cancelled?`<span class="tag">${b.cancelledBy==='owner'?'Cancelled by you':'Cancelled'}</span>`:''}</li>`).join('')}</ul>`).join('');
+  $('histMore').hidden=histDone||!hist.length;
+  $('histMore').disabled=histBusy;$('histMore').textContent=histBusy?'Loading…':'Show older';
+}
+async function loadHist(){
+  if(!isAdmin||histBusy||histDone||!store||!store.history)return;
+  histBusy=true;renderHist();
+  try{
+    const page=await store.history(histBefore||ymd(new Date()),HIST_PAGE);
+    hist=hist.concat(page);
+    if(page.length<HIST_PAGE)histDone=true;else histBefore=page[page.length-1].date;
+  }catch(_){$('histNote').textContent='History couldn’t load. Check your signal and reopen the page.';histBusy=false;return}
+  histBusy=false;renderHist();
 }
 
 function checkNames(){
@@ -358,7 +417,8 @@ $('grid').addEventListener('click',e=>{const b=e.target.closest('[data-t]');if(!
 $('two').addEventListener('change',()=>{$('r2wrap').classList.toggle('on',$('two').checked);if($('two').checked)$('r2').focus();checkNames();render()});
 $('solo').addEventListener('change',render);
 $('r1').addEventListener('input',checkNames);$('r2').addEventListener('input',checkNames);
-window.addEventListener('hashchange',()=>{isAdmin=location.hash==='#owner';render()});
+window.addEventListener('hashchange',()=>{isAdmin=location.hash==='#owner';render();if(isAdmin&&!hist.length)loadHist()});
+$('histMore').addEventListener('click',loadHist);
 
 $('form').addEventListener('submit',async ev=>{
   ev.preventDefault();if(saving)return;
@@ -391,25 +451,27 @@ $('mine').addEventListener('click',async e=>{
   const b=e.target.closest('[data-del]');if(!b)return;const id=b.dataset.del;
   if(confirmId!==id){confirmId=id;b.textContent='Tap again to cancel';setTimeout(()=>{if(confirmId===id){confirmId=null;render()}},4000);return}
   confirmId=null;b.disabled=true;b.textContent='Cancelling…';
-  try{await store.cancel(b.dataset.date,id)}catch(_){b.disabled=false;b.textContent='Try again'}
+  const mineToo=all.some(x=>x.id===id&&x.by===uid);
+  try{await store.cancel(b.dataset.date,id,isAdmin&&!mineToo?'owner':'rider')}catch(_){b.disabled=false;b.textContent='Try again'}
 });
 
 /* ---------- Start ---------- */
 renderDays();render();
 (function start(){
   const cfg=window.FIREBASE_CONFIG||{};
-  const onData=(list,fromCache)=>{all=list;ready=true;
+  const take=list=>{all=list.filter(live);gone=list.filter(b=>b.cancelled)};
+  const onData=(list,fromCache)=>{take(list);ready=true;
     if(!fromCache)$('status').textContent='Live: everyone sees the same bookings.';render()};
   if(!cfg.projectId){
     store=previewStore();
     const st=$('status');st.className='status preview';
     st.textContent='Preview: bookings only save on this phone until the booking database is connected.';
-    store.watch(ymd(new Date()),list=>{all=list;ready=true;render()});return;
+    store.watch(ymd(new Date()),list=>{take(list.filter(b=>b.date>=ymd(new Date())));ready=true;render()});loadHist();return;
   }
   const timer=setTimeout(()=>{if(!ready)$('status').textContent='Still connecting… check your signal.'},10000);
   const load=src=>new Promise((ok,no)=>{const s=document.createElement('script');s.src=src;s.onload=ok;s.onerror=no;document.head.appendChild(s)});
   load('assets/firebase/firebase-app-compat.js').then(()=>load('assets/firebase/firebase-firestore-compat.js')).then(()=>{
-    store=firebaseStore(cfg);
+    store=firebaseStore(cfg);loadHist();
     store.watch(ymd(new Date()),(list,fromCache)=>{clearTimeout(timer);onData(list,fromCache)},()=>{
       clearTimeout(timer);failed=true;$('status').textContent='Lost connection. Reopen the page to reconnect.';render()});
   }).catch(()=>{clearTimeout(timer);failed=true;$('status').textContent='Bookings couldn’t load. Reopen the page to try again.';render()});
